@@ -36,6 +36,8 @@
                                         <span class="badge badge-danger">{% translate "Offline" %}</span>
                                     {% elif member.online_status == "No Character" %}
                                         <span class="badge badge-warning">{% translate "No Character" %}</span>
+                                    {% elif member.online_status == "Checking" %}
+                                        <span class="badge badge-secondary" title="{% translate "Reload the page in a minute" %}">{% translate "Checking" %}</span>
                                     {% else %}
                                         <span class="badge badge-secondary">{% translate "Unknown" %}</span>
                                     {% endif %}

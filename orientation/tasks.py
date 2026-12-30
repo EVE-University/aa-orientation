@@ -9,6 +9,7 @@ from django.utils.timezone import now
 
 from orientation.app_settings import ORIENTATIONDAYS
 from orientation.models import NewMembers
+from orientation.online_status import refresh_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -27,3 +28,17 @@ def delete_old_members():
         )
     else:
         logger.debug("No old NewMembers entries to delete.")
+
+
+@shared_task
+def update_online_statuses():
+    """Refresh the online status of all new members. Queued by the orientation page."""
+    character_ids = (
+        NewMembers.all_new_members_in_corp()
+        .filter(member_app__user__profile__main_character__isnull=False)
+        .values_list(
+            "member_app__user__profile__main_character__character_id", flat=True
+        )
+    )
+    fetched = refresh_statuses(character_ids)
+    logger.debug("Updated the online status of %d new members", fetched)
