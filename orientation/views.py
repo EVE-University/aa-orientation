@@ -4,94 +4,39 @@ from django.contrib.auth.decorators import login_required, permission_required
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.http import require_POST
-from django.core.cache import cache
-
-import requests
-from django.conf import settings
-from esi.models import Token
 
 from orientation.models import NewMembers
-
-
-def get_character_online_status(character_id):
-    """Check if an EVE character is currently online using authenticated ESI API."""
-    cache_key = f"online_status_{character_id}"
-    cached_status = cache.get(cache_key)
-
-    if cached_status is not None:
-        return cached_status
-
-    try:
-        # Get a valid ESI token for this character with the required scope
-        required_scope = 'esi-location.read_online.v1'
-
-        # Try to find a valid token for this character with the required scope
-        try:
-            token = Token.objects.filter(
-                character_id=character_id,
-                scopes__name=required_scope
-            ).require_valid().first()
-        except Token.DoesNotExist:
-            token = None
-
-        if not token:
-            # No valid token available, cache as unknown for shorter time
-            cache.set(cache_key, "No Token", 60)
-            return "No Token"
-
-        # Make authenticated ESI API request
-        esi_url = getattr(settings, 'ESI_API_URL', 'https://esi.evetech.net/')
-        api_url = f"{esi_url}latest/characters/{character_id}/online/"
-
-        headers = {
-            'Authorization': f'Bearer {token.access_token}',
-            'User-Agent': 'Alliance Auth Orientation Module',
-            'Cache-Control': 'no-cache'
-        }
-
-        response = requests.get(api_url, headers=headers, timeout=10)
-
-        if response.status_code == 200:
-            online_data = response.json()
-        elif response.status_code == 401:
-            # Token expired or invalid, cache as no token
-            cache.set(cache_key, "Token Invalid", 60)
-            return "Token Invalid"
-        else:
-            # Other error
-            cache.set(cache_key, "Unknown", 60)
-            return "Unknown"
-
-        is_online = online_data.get('online', False)
-        status = "Online" if is_online else "Offline"
-
-        # Cache for 5 minutes to avoid excessive API calls
-        cache.set(cache_key, status, 60 * 5)
-        return status
-
-    except Exception as e:
-        # If API call fails, return unknown status and cache for shorter time
-        cache.set(cache_key, "Unknown", 60)
-        return "Unknown"
+from orientation.online_status import get_cached_statuses, refresh_is_due
+from orientation.tasks import update_online_statuses
 
 
 @login_required
 @permission_required("orientation.basic_access")
 def index(request):
     """List all NewMembers ordered by creation date."""
-    members = NewMembers.all_new_members_in_corp()
+    members = list(
+        NewMembers.all_new_members_in_corp().select_related(
+            "member_app__user__profile__main_character"
+        )
+    )
 
-    # Add online status for each member
+    # Only the last known status is shown here. A background task fetches new ones,
+    # so the page never has to wait for EVE.
+    if members and refresh_is_due():
+        update_online_statuses.delay()
+
+    main_characters = {
+        member.pk: member.member_app.user.profile.main_character for member in members
+    }
+    statuses = get_cached_statuses(
+        character.character_id for character in main_characters.values() if character
+    )
     for member in members:
-        try:
-            # Get the main character for this user
-            main_character = member.member_app.user.profile.main_character
-            if main_character:
-                member.online_status = get_character_online_status(main_character.character_id)
-            else:
-                member.online_status = "No Character"
-        except Exception:
-            member.online_status = "Unknown"
+        character = main_characters[member.pk]
+        if character:
+            member.online_status = statuses.get(character.character_id, "Checking")
+        else:
+            member.online_status = "No Character"
 
     return render(request, "orientation/index.html", {"members": members})
 
